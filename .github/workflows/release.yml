@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write   # create the GitHub release
+  id-token: write   # OIDC token for trusted publishing on nuget.org
 
 env:
   DOTNET_NOLOGO: true
@@ -18,8 +19,9 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
-    # Holds the NUGET_API_KEY secret; add required reviewers to the environment to make
-    # every release an explicit approval.
+    # The trusted publishing policy on nuget.org names this environment, so a
+    # run outside it gets no key at all. Add required reviewers to the
+    # environment to make every release an explicit approval as well.
     environment: nuget
     steps:
       - uses: actions/checkout@v4
@@ -58,13 +60,30 @@ jobs:
       - name: Pack and smoke test
         run: ./scripts/package-smoke-test.sh "$VERSION"
 
+      # Trusted publishing: this run's OIDC token is exchanged for an API key
+      # that lives one hour. Nothing long-lived is stored, so there is no key to
+      # leak, none to rotate, and none to expire unnoticed between releases.
+      #
+      # The policy on nuget.org pins the repository owner, the repository, this
+      # workflow file and the environment above. A run from any other workflow,
+      # or from a fork, gets nothing - the trust hangs on where the run comes
+      # from, not on a secret anybody could carry away.
+      #
+      # Requested here rather than earlier because of the one-hour life: build,
+      # tests and the package smoke test all run before it.
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Publish to nuget.org
         # Symbol packages (.snupkg) next to the .nupkg files are pushed automatically.
         # --skip-duplicate: re-running a release never overwrites a published version.
         run: >
           dotnet nuget push "artifacts/packages/*.nupkg"
           --source https://api.nuget.org/v3/index.json
-          --api-key "${{ secrets.NUGET_API_KEY }}"
+          --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}"
           --skip-duplicate
 
       - name: GitHub release
